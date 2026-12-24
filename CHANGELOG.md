@@ -1,3 +1,11 @@
+# v1.5.1
+## Storage Drawers Integration
+- Fixed storage upgrades being removable past the drawer's capacity.
+- Fixed storage upgrades being duplicated.
+- Fixed item loss and oversized held stacks when inserting into an over-capacity drawer.
+
+* * *
+
 # v1.5.0
 ## Ex Nihiro: Creatio Integration
 - _Crooking Compatibility_

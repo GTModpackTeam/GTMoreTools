@@ -3,7 +3,6 @@ package com.github.gtexpert.gtmt.mixins.storagedrawers;
 import javax.annotation.Nonnull;
 
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.math.MathHelper;
 
 import org.jetbrains.annotations.NotNull;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,11 +14,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import com.jaquadro.minecraft.storagedrawers.StorageDrawers;
 import com.jaquadro.minecraft.storagedrawers.api.storage.EnumBasicDrawer;
-import com.jaquadro.minecraft.storagedrawers.api.storage.IDrawer;
+import com.jaquadro.minecraft.storagedrawers.api.storage.IDrawerGroup;
 import com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers;
 import com.jaquadro.minecraft.storagedrawers.block.tile.tiledata.UpgradeData;
 import com.jaquadro.minecraft.storagedrawers.core.ModItems;
+import com.jaquadro.minecraft.storagedrawers.item.EnumUpgradeStorage;
 
+import com.github.gtexpert.gtmt.integration.storagedrawers.DrawerCapacityUtil;
 import com.github.gtexpert.gtmt.integration.storagedrawers.api.IStorageMultiplier;
 import com.github.gtexpert.gtmt.integration.storagedrawers.storageupgrades.IGTMaterialStorageUpgrade;
 
@@ -41,20 +42,22 @@ public abstract class DrawerUpgradeDataMixin extends UpgradeData {
     public abstract boolean canAddUpgrade(@Nonnull ItemStack upgrade);
 
     @Unique
-    private boolean gtmt$stackCapacityCheck(int stackCapacity) {
-        for (int i = 0; i < gtmt$outer.getDrawerCount(); i++) {
-            IDrawer drawer = gtmt$outer.getDrawer(i);
-            if (!drawer.isEnabled() || drawer.isEmpty()) {
-                continue;
-            }
-
-            int addedItemCapacity = stackCapacity * drawer.getStoredItemStackSize();
-            if (drawer.getMaxCapacity() - addedItemCapacity < drawer.getStoredItemCount()) {
-                return false;
-            }
+    private int gtmt$clampEffectiveMultiplier(long raw) {
+        if (raw <= 1L) {
+            return 1;
         }
+        if (raw >= MAX_MULTIPLIER) {
+            return MAX_MULTIPLIER;
+        }
+        return (int) raw;
+    }
 
-        return true;
+    @Unique
+    private boolean gtmt$canHoldAfterUpgradeChange(int effectiveMultiplierBefore, int effectiveCapacityBefore,
+                                                   int effectiveMultiplierAfter, int effectiveCapacityAfter) {
+        long capacityDelta = (long) effectiveMultiplierAfter * effectiveCapacityAfter -
+                (long) effectiveMultiplierBefore * effectiveCapacityBefore;
+        return DrawerCapacityUtil.canHoldAfterCapacityChange((IDrawerGroup) gtmt$outer, capacityDelta);
     }
 
     @Unique
@@ -63,11 +66,25 @@ public abstract class DrawerUpgradeDataMixin extends UpgradeData {
             return 0;
         }
 
-        if (stack.getItem() instanceof IGTMaterialStorageUpgrade) {
-            return ((IGTMaterialStorageUpgrade) stack.getItem()).getStorageMultiplier(stack);
+        if (stack.getItem() instanceof IGTMaterialStorageUpgrade upgrade) {
+            return upgrade.getStorageMultiplier(stack);
         }
 
         return 0;
+    }
+
+    @Unique
+    private int gtmt$getMultiplierOf(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+
+        if (stack.getItem() == ModItems.upgradeStorage) {
+            int level = EnumUpgradeStorage.byMetadata(stack.getMetadata()).getLevel();
+            return StorageDrawers.config.getStorageUpgradeMultiplier(level);
+        }
+
+        return gtmt$getCustomMultiplier(stack);
     }
 
     @Unique
@@ -76,22 +93,22 @@ public abstract class DrawerUpgradeDataMixin extends UpgradeData {
     }
 
     @Unique
-    private boolean gtmt$stackCapacityCheckByEffectiveMultiplier(int effectiveMultiplier) {
-        int stackCapacity = effectiveMultiplier * gtmt$outer.getEffectiveDrawerCapacity();
-
-        for (int i = 0; i < gtmt$outer.getDrawerCount(); i++) {
-            IDrawer drawer = gtmt$outer.getDrawer(i);
-            if (!drawer.isEnabled() || drawer.isEmpty()) {
-                continue;
-            }
-
-            int addedItemCapacity = stackCapacity * drawer.getStoredItemStackSize();
-            if (drawer.getMaxCapacity() - addedItemCapacity < drawer.getStoredItemCount()) {
-                return false;
-            }
+    private long gtmt$normalizeRawMultiplier(long raw) {
+        if (raw <= 0L) {
+            return StorageDrawers.config.getStorageUpgradeMultiplier(1);
         }
+        return raw;
+    }
 
-        return true;
+    @Unique
+    private int gtmt$getEffectiveCapacityAfterSwap(ItemStack current, ItemStack add) {
+        if (add.getItem() == ModItems.upgradeOneStack) {
+            return 1;
+        }
+        if (current.getItem() == ModItems.upgradeOneStack) {
+            return gtmt$outer.getDrawerCapacity();
+        }
+        return gtmt$outer.getEffectiveDrawerCapacity();
     }
 
     @Inject(method = "canRemoveUpgrade", at = @At("HEAD"), cancellable = true)
@@ -109,20 +126,14 @@ public abstract class DrawerUpgradeDataMixin extends UpgradeData {
         }
 
         long rawBefore = gtmt$getRawTotalMultiplier();
-        long rawAfter = rawBefore - (long) currentCustomMultiplier;
-        if (rawAfter < 1L) {
-            rawAfter = 1L;
-        }
+        int effectiveMultiplierBefore = gtmt$clampEffectiveMultiplier(rawBefore);
+        int effectiveCapacity = gtmt$outer.getEffectiveDrawerCapacity();
 
-        int effBefore = (int) MathHelper.clamp(rawBefore, 1, MAX_MULTIPLIER);
-        int effAfter = (int) MathHelper.clamp(rawAfter, 1, MAX_MULTIPLIER);
+        long rawAfter = gtmt$normalizeRawMultiplier(rawBefore - (long) currentCustomMultiplier);
+        int effectiveMultiplierAfter = gtmt$clampEffectiveMultiplier(rawAfter);
 
-        if (effBefore == effAfter) {
-            cir.setReturnValue(true);
-            return;
-        }
-
-        cir.setReturnValue(gtmt$stackCapacityCheckByEffectiveMultiplier(effAfter));
+        cir.setReturnValue(gtmt$canHoldAfterUpgradeChange(effectiveMultiplierBefore, effectiveCapacity,
+                effectiveMultiplierAfter, effectiveCapacity));
     }
 
     @Inject(method = "canSwapUpgrade", at = @At("HEAD"), cancellable = true)
@@ -132,42 +143,29 @@ public abstract class DrawerUpgradeDataMixin extends UpgradeData {
             return;
         }
 
-        int currentCustomMultiplier = gtmt$getCustomMultiplier(current);
-        int addCustomMultiplier = gtmt$getCustomMultiplier(add);
+        int currentMultiplier = gtmt$getMultiplierOf(current);
+        int addMultiplier = gtmt$getMultiplierOf(add);
+        boolean currentOneStack = current.getItem() == ModItems.upgradeOneStack;
+        boolean addOneStack = add.getItem() == ModItems.upgradeOneStack;
 
-        if (currentCustomMultiplier <= 0 && addCustomMultiplier <= 0) {
+        if (currentMultiplier <= 0 && addMultiplier <= 0 && !currentOneStack && !addOneStack) {
             return;
         }
 
-        if (!this.canRemoveUpgrade(slot) || !this.canAddUpgrade(add)) {
+        if (!this.canAddUpgrade(add)) {
             cir.setReturnValue(false);
             return;
         }
 
-        if (current.getItem() == ModItems.upgradeOneStack) {
-            cir.setReturnValue(true);
-            return;
-        }
-
-        if (addCustomMultiplier > 0) {
-            cir.setReturnValue(true);
-            return;
-        }
-
         long rawBefore = gtmt$getRawTotalMultiplier();
-        long rawAfter = rawBefore - (long) currentCustomMultiplier + (long) addCustomMultiplier;
-        if (rawAfter < 1L) {
-            rawAfter = 1L;
-        }
+        int effectiveMultiplierBefore = gtmt$clampEffectiveMultiplier(rawBefore);
+        int effectiveCapacityBefore = gtmt$outer.getEffectiveDrawerCapacity();
 
-        int effBefore = (int) MathHelper.clamp(rawBefore, 1, MAX_MULTIPLIER);
-        int effAfter = (int) MathHelper.clamp(rawAfter, 1, MAX_MULTIPLIER);
+        long rawAfter = gtmt$normalizeRawMultiplier(rawBefore - (long) currentMultiplier + (long) addMultiplier);
+        int effectiveMultiplierAfter = gtmt$clampEffectiveMultiplier(rawAfter);
+        int effectiveCapacityAfter = gtmt$getEffectiveCapacityAfterSwap(current, add);
 
-        if (effBefore == effAfter) {
-            cir.setReturnValue(true);
-            return;
-        }
-
-        cir.setReturnValue(gtmt$stackCapacityCheckByEffectiveMultiplier(effAfter));
+        cir.setReturnValue(gtmt$canHoldAfterUpgradeChange(effectiveMultiplierBefore, effectiveCapacityBefore,
+                effectiveMultiplierAfter, effectiveCapacityAfter));
     }
 }
