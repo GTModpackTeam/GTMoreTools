@@ -8,6 +8,8 @@
     "UpgradeDataMixin",
     "DrawerUpgradeDataMixin",
     "AccessorTileEntityDrawers",
-    "SlotUpgradeMixin"
+    "SlotUpgradeMixin",
+    "InventoryUpgradeMixin",
+    "TileEntityDrawersMixin"
   ]
 }
